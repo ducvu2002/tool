@@ -593,18 +593,28 @@
             const cues = [], errors = [];
             const lines = String(vttText).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
             let currentSpeaker = 'Speaker';
+            function extractVttVoice(text) {
+                // Nhận dạng WebVTT voice tag, ví dụ: <v Speaker 1>Hello</v>
+                // Cho phép cả voice tag có class, ví dụ: <v.narrator Speaker 1>Hello</v>.
+                const match = text.match(/<v(?:\.[^ >]+)*\s+([^>]+)>([\s\S]*?)(?:<\/v>|$)/i);
+                if (!match) return null;
+
+                const speaker = match[1].trim();
+                const content = match[2].trim();
+                if (!speaker || !content) return null;
+
+                return { speaker, text: content };
+            }
+
             function extractSpeakerLabel(text) {
-                // Chỉ nhận nhãn ngắn ở đầu câu: tên gồm 1-3 từ, không có dấu câu
-                // kết thúc câu. Giới hạn độ dài tránh hiểu cả câu văn là tên người.
-                const match = text.match(/^([A-Za-z][A-Za-z.'’-]*(?:\s+[A-Za-z][A-Za-z.'’-]*){0,2}):\s+(.+)$/);
+                // Nhận dạng nhãn kiểu "Speaker1:Hello", "Speaker 1: Hello"
+                // hoặc tên người ngắn ở đầu câu. Giới hạn để giảm nhận nhầm văn xuôi.
+                const match = text.match(/^([A-Za-z][A-Za-z0-9.'’_-]*(?:\s+[A-Za-z][A-Za-z0-9.'’_-]*){0,2}):\s*(\S[\s\S]*)$/);
                 if (!match) return null;
 
                 const label = match[1].trim();
                 const remainder = match[2].trim();
                 if (!remainder || label.length > 30) return null;
-
-                // Không coi phần trước dấu ":" là tên nếu nó có dạng giờ hoặc số.
-                if (/^\d/.test(label)) return null;
 
                 return { speaker: label, text: remainder };
             }
@@ -629,9 +639,26 @@
                 }
                 const startRaw = timing[0].trim();
                 const endRaw = timing[1].trim().split(/\s+/)[0];
-                let fullText = block.slice(timingIndex + 1).map(line => line.trim()).join(' ').replace(/<[^>]*>/g, '').trim();
-                const labeled = extractSpeakerLabel(fullText);
-                if (labeled) { currentSpeaker = labeled.speaker; fullText = labeled.text; }
+                let fullText = block.slice(timingIndex + 1).map(line => line.trim()).join(' ').trim();
+
+                // Ưu tiên WebVTT voice tag trước khi xóa markup để không mất speaker.
+                const voice = extractVttVoice(fullText);
+                if (voice) {
+                    currentSpeaker = voice.speaker;
+                    fullText = voice.text;
+                } else {
+                    // Tương thích định dạng cũ: Speaker1: nội dung.
+                    const labeled = extractSpeakerLabel(fullText);
+                    if (labeled) {
+                        currentSpeaker = labeled.speaker;
+                        fullText = labeled.text;
+                    }
+                }
+
+                // Xóa các thẻ định dạng còn lại sau khi đã trích xuất speaker.
+                fullText = fullText.replace(/<[^>]*>/g, '').trim();
+
+                // Cue không khai báo speaker sẽ kế thừa currentSpeaker.
                 cues.push({start: parseInputTimestamp(startRaw), end: parseInputTimestamp(endRaw),
                     startRaw, endRaw, speaker: currentSpeaker, text: fullText});
             }
@@ -1110,7 +1137,9 @@
                 const endStr = formatVttTimestamp(cue.end);
                 vttContent += `${index + 1}\n`;
                 vttContent += `${startStr} --> ${endStr}\n`;
-                vttContent += `${cue.speaker ? cue.speaker + ': ' : ''}${cue.text}\n\n`;
+                vttContent += cue.speaker
+                    ? `<v ${cue.speaker}>${cue.text}</v>\n\n`
+                    : `${cue.text}\n\n`;
             });
 
             const blob = new Blob([vttContent], { type: 'text/vtt;charset=utf-8' });
